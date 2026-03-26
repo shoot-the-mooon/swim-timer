@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#111111">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="水泳ラップ計測">
+    <link rel="manifest" href="./manifest.webmanifest">
+    <title>水泳ラップ計測プロトタイプ</title>
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* iPad等でのダブルタップ拡大を防止 */
+        button { touch-action: manipulation; }
+        .seiko-yellow { background-color: #f1c232; }
+        .seiko-black { background-color: #111111; }
+        .seiko-panel {
+            background: radial-gradient(circle at 20% 20%, rgba(0,0,0,0.11) 1.15px, transparent 1.15px) 0 0 / 6px 6px, #f5ce57;
+            border: 4px solid #101010;
+            box-shadow: inset 0 0 0 2px rgba(0,0,0,0.18);
+        }
+        .seiko-btn {
+            background: linear-gradient(180deg, #1f2937 0%, #0b0f17 100%);
+            border: 2px solid #3b4558;
+            color: #f8fafc;
+            box-shadow: 0 2px 0 #05070b, inset 0 1px 0 rgba(255,255,255,0.1);
+        }
+        .seiko-btn:active {
+            transform: translateY(1px);
+            box-shadow: 0 1px 0 #05070b, inset 0 1px 0 rgba(255,255,255,0.06);
+        }
+    </style>
+</head>
+<body class="seiko-black h-screen w-screen overflow-hidden text-gray-900">
+    <div id="root" class="h-full"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef } = React;
+
+        function App() {
+            // --- 状態管理 ---
+            const [isStarted, setIsStarted] = useState(false);
+            const [athletesStr, setAthletesStr] = useState("山田, 佐藤, 鈴木, 高橋");
+            const [sets, setSets] = useState(4);
+            const [reps, setReps] = useState(8);
+            
+            const [queue, setQueue] = useState([]); // 次に計測する順番のリスト
+            const [results, setResults] = useState([]); // 計測結果
+            const [startTime, setStartTime] = useState(null);
+            const [now, setNow] = useState(0);
+            const [sessionMeta, setSessionMeta] = useState(null); // 直近セッションの定義（出力用）
+
+            // 画面更新用のタイマー
+            useEffect(() => {
+                let interval;
+                if (isStarted && startTime) {
+                    interval = setInterval(() => {
+                        setNow(Date.now());
+                    }, 50); // 50msごとに描画更新
+                }
+                return () => clearInterval(interval);
+            }, [isStarted, startTime]);
+
+            // --- 関数 ---
+            // 計測開始前の準備
+            const handleStart = () => {
+                const athletes = athletesStr.split(',').map(s => s.trim()).filter(s => s);
+                const newQueue = [];
+                for (let s = 1; s <= sets; s++) {
+                    for (let r = 1; r <= reps; r++) {
+                        for (let a of athletes) {
+                            newQueue.push({ athlete: a, set: s, rep: r });
+                        }
+                    }
+                }
+                setQueue(newQueue);
+                setResults([]);
+                setStartTime(Date.now());
+                setSessionMeta({ athletes, sets, reps });
+                setIsStarted(true);
+            };
+
+            // ラップボタン押下時の処理
+            const handleLap = () => {
+                if (queue.length === 0) return;
+
+                const elapsedSeconds = (Date.now() - startTime) / 1000;
+                // 一の位と小数点以下二桁だけを抽出 (例: 65.432 -> 5.43)
+                const lapValue = (elapsedSeconds % 10).toFixed(2);
+
+                const currentTarget = queue[0];
+                const newResult = { ...currentTarget, time: lapValue, fullTime: elapsedSeconds };
+
+                setResults([newResult, ...results]); // 履歴の先頭に追加
+                setQueue(queue.slice(1)); // キューを進める
+            };
+
+            // 1つ戻る（誤タップ修正用）
+            const handleUndo = () => {
+                if (results.length === 0) return;
+                const lastResult = results[0];
+                setQueue([{ athlete: lastResult.athlete, set: lastResult.set, rep: lastResult.rep }, ...queue]);
+                setResults(results.slice(1));
+            };
+
+            // 記録をCSVで出力
+            const handleExport = () => {
+                if (!sessionMeta || results.length === 0) {
+                    alert("出力できる記録がありません。");
+                    return;
+                }
+
+                const { athletes, sets: totalSets, reps: totalReps } = sessionMeta;
+                const headers = ["選手名", "セット", ...Array.from({ length: totalReps }, (_, i) => `${i + 1}本目`)];
+                const rows = [headers];
+
+                // results は新しい順なので逆順で埋めても値は同じ位置へ収まる
+                const table = {};
+                for (const a of athletes) {
+                    for (let s = 1; s <= totalSets; s++) {
+                        table[`${a}__${s}`] = { athlete: a, set: s, reps: Array(totalReps).fill("") };
+                    }
+                }
+                for (const r of results) {
+                    const key = `${r.athlete}__${r.set}`;
+                    if (table[key] && r.rep >= 1 && r.rep <= totalReps) {
+                        table[key].reps[r.rep - 1] = r.time;
+                    }
+                }
+
+                for (const a of athletes) {
+                    for (let s = 1; s <= totalSets; s++) {
+                        const rowData = table[`${a}__${s}`];
+                        rows.push([rowData.athlete, rowData.set, ...rowData.reps]);
+                    }
+                }
+
+                const csv = rows.map(row => row.map(v => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
+                const bom = "\uFEFF";
+                const blob = new Blob([bom + csv], { type: "text/csv;charset=utf-8;" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                const dt = new Date();
+                const ts = `${dt.getFullYear()}${String(dt.getMonth() + 1).padStart(2, "0")}${String(dt.getDate()).padStart(2, "0")}_${String(dt.getHours()).padStart(2, "0")}${String(dt.getMinutes()).padStart(2, "0")}${String(dt.getSeconds()).padStart(2, "0")}`;
+                a.href = url;
+                a.download = `swim_laps_${ts}.csv`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            };
+
+            // 計測を中断して設定画面へ戻る
+            const handleForceEnd = () => {
+                const ok = window.confirm("計測を強制終了して設定画面に戻ります。よろしいですか？");
+                if (!ok) return;
+                setIsStarted(false);
+                setQueue([]);
+                setStartTime(null);
+                setNow(0);
+            };
+
+            // --- UI描画 ---
+            if (!isStarted) {
+                return (
+                    <div class="p-8 max-w-lg mx-auto seiko-panel mt-10 rounded-2xl">
+                        <h1 class="text-3xl font-extrabold mb-6 text-center tracking-wide text-gray-900">練習設定</h1>
+                        <div class="mb-4">
+                            <label class="block mb-2 font-bold text-gray-900">選手名 (カンマ区切り)</label>
+                            <input type="text" class="w-full border-2 border-gray-900 p-2 rounded bg-amber-50" value={athletesStr} onChange={e => setAthletesStr(e.target.value)} />
+                        </div>
+                        <div class="flex gap-4 mb-8">
+                            <div class="w-1/2">
+                                <label class="block mb-2 font-bold text-gray-900">セット数</label>
+                                <input type="number" class="w-full border-2 border-gray-900 p-2 rounded bg-amber-50" value={sets} onChange={e => setSets(Number(e.target.value))} />
+                            </div>
+                            <div class="w-1/2">
+                                <label class="block mb-2 font-bold text-gray-900">本数</label>
+                                <input type="number" class="w-full border-2 border-gray-900 p-2 rounded bg-amber-50" value={reps} onChange={e => setReps(Number(e.target.value))} />
+                            </div>
+                        </div>
+                        <button onClick={handleStart} class="w-full seiko-btn font-bold py-4 rounded-lg text-xl mb-3">計測スタート</button>
+                        <button onClick={handleExport} class="w-full seiko-btn font-bold py-3 rounded-lg text-lg">直近の記録を出力 (CSV)</button>
+                    </div>
+                );
+            }
+
+            const isFinished = queue.length === 0;
+            const currentTarget = queue[0];
+            const runningSeconds = startTime ? ((now - startTime) / 1000) : 0;
+            const displayTime = (runningSeconds % 10).toFixed(2); // 画面上も1の位だけ表示
+            const progressLabel = isFinished ? (
+                "計測完了"
+            ) : (
+                <>
+                    {currentTarget.set}セット目{" "}
+                    <span class="text-3xl font-extrabold text-black">{currentTarget.rep}</span>
+                    本目
+                </>
+            );
+            const athletesForView = sessionMeta ? sessionMeta.athletes : [];
+            const latestByAthlete = {};
+            const previousByAthlete = {};
+            for (const r of results) {
+                if (!latestByAthlete[r.athlete]) {
+                    latestByAthlete[r.athlete] = r;
+                } else if (!previousByAthlete[r.athlete]) {
+                    previousByAthlete[r.athlete] = r;
+                }
+            }
+
+            return (
+                <div class="h-full p-4 seiko-black text-white">
+                    <div class="h-full flex gap-4">
+                        {/* 左半分: 操作エリア */}
+                        <div class="w-1/2 min-w-0 flex flex-col seiko-panel rounded-2xl p-4">
+                            <div class="text-2xl font-extrabold mb-4 text-gray-900">
+                                {progressLabel}
+                            </div>
+                            <div class="flex gap-2 mb-4">
+                                <button onClick={handleUndo} class="seiko-btn px-4 py-2 rounded font-bold text-base">1つ戻る</button>
+                                <button onClick={handleExport} class="seiko-btn px-4 py-2 rounded font-bold text-base">出力</button>
+                                <button onClick={handleForceEnd} class="seiko-btn px-4 py-2 rounded font-bold text-base">強制終了</button>
+                            </div>
+
+                            {/* 巨大なラップボタン */}
+                            <div class="flex-grow flex justify-center items-center">
+                                {isFinished ? (
+                                    <div class="text-3xl font-bold text-gray-900 text-center">すべての計測が完了しました</div>
+                                ) : (
+                                    <button 
+                                        onClick={handleLap} 
+                                        class="w-[90%] aspect-square seiko-black rounded-full flex flex-col justify-center items-center shadow-2xl transition-colors border-[10px] border-gray-700"
+                                    >
+                                        <span class="text-3xl text-amber-100 mb-3 font-bold">
+                                            Set {currentTarget.set} - {currentTarget.rep}/{reps}本目
+                                        </span>
+                                        <span class="text-8xl font-extrabold mb-8 tracking-wider leading-none text-amber-200">
+                                            {currentTarget.athlete}
+                                        </span>
+                                        <span class="text-7xl font-mono text-gray-100">
+                                            {displayTime}
+                                        </span>
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {/* 右半分: 選手ごとの直近タイム */}
+                        <div class="w-1/2 min-w-0 seiko-panel rounded-2xl p-3 overflow-y-auto">
+                            <div class="flex justify-between items-center mb-3">
+                                <h3 class="text-2xl text-gray-900 font-extrabold">選手ごとの直近タイム</h3>
+                                <div class="text-4xl font-black text-gray-900 tracking-wider">SEIKO</div>
+                            </div>
+                            <div class="space-y-2">
+                                {athletesForView.map((athlete, i) => {
+                                    const latest = latestByAthlete[athlete];
+                                    const prev = previousByAthlete[athlete];
+                                    return (
+                                        <div key={`${athlete}_${i}`} class="seiko-black px-4 py-3 rounded-xl flex items-center justify-between border-2 border-gray-700">
+                                            <div class="min-w-0">
+                                                <div class="flex items-baseline gap-3">
+                                                    <div class="text-3xl font-bold leading-tight truncate text-white">{athlete}</div>
+                                                    <div class="text-xl font-bold text-gray-200 whitespace-nowrap">
+                                                        {latest ? (
+                                                            <>
+                                                                S{latest.set}・
+                                                                <span class="text-3xl font-extrabold text-yellow-300">{latest.rep}</span>
+                                                                本目
+                                                            </>
+                                                        ) : "未計測"}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-end gap-3">
+                                                <div class="text-5xl font-mono text-green-400 leading-none">
+                                                    {latest ? latest.time : "--.--"}
+                                                </div>
+                                                <div class="text-3xl text-gray-400 font-mono leading-none">
+                                                    {prev ? `${prev.time}` : ""}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    );
+                                })}
+                                {athletesForView.length === 0 && <div class="text-gray-700">表示できる選手情報がありません。</div>}
+                            </div>
+
+                            <div class="mt-3 pt-2 border-t-2 border-gray-900 max-h-28 overflow-y-auto">
+                                <div class="text-sm text-gray-800 mb-2 font-bold">直近の履歴</div>
+                                <div class="space-y-1">
+                                    {results.slice(0, 4).map((r, i) => (
+                                        <div key={i} class="text-sm text-gray-900 flex justify-between font-semibold">
+                                            <span>S{r.set}-{r.rep} {r.athlete}</span>
+                                            <span class="font-mono text-gray-900">{r.time}</span>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+    <script>
+        if ("serviceWorker" in navigator) {
+            window.addEventListener("load", () => {
+                navigator.serviceWorker.register("./sw.js").catch((err) => {
+                    console.error("Service Worker registration failed:", err);
+                });
+            });
+        }
+    </script>
+</body>
+</html>
